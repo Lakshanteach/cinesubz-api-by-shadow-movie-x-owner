@@ -1,0 +1,13 @@
+{
+  "name": "cinesubz-mod-api-shadow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Worker API for CineSubz Movies & TV Shows",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
+  }
+}
