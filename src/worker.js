@@ -102,60 +102,68 @@ async function fetchHtml(url, referer = DEFAULT_BASE, retry = 1) {
           "Referer": referer
         }
       });
-      if (res.ok) {
-        const text = await res.text();
-        if (text && text.length > 50) {
-          return {
-            ok: true,
-            html: text,
-            finalUrl: res.url || url,
-            origin: new URL(res.url || url).origin
-          };
-        }
+      const text = await res.text();
+      if (res.ok && text && text.length > 50) {
+        return {
+          ok: true,
+          status: res.status,
+          html: text,
+          finalUrl: res.url || url,
+          origin: new URL(res.url || url).origin
+        };
+      }
+      if (attempt === retry) {
+        return {
+          ok: false,
+          status: res.status,
+          html: text || "",
+          finalUrl: res.url || url,
+          origin: new URL(res.url || url).origin
+        };
       }
     } catch (_) {}
   }
-  return { ok: false, html: "", finalUrl: url, origin: DEFAULT_BASE };
+  return { ok: false, status: 0, html: "", finalUrl: url, origin: DEFAULT_BASE };
 }
 
 function parseSearchResults(html = "", baseOrigin = DEFAULT_BASE, mode = "movie") {
   const results = [];
+  const sampleHrefs = [];
   const seen = new Set();
 
   const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
     const href = stripHash(absUrl(m[1], baseOrigin) || "");
-    if (!href || seen.has(href)) continue;
+    if (!href) continue;
 
+    if (sampleHrefs.length < 25 && !sampleHrefs.includes(href)) {
+      sampleHrefs.push(href);
+    }
+
+    if (seen.has(href)) continue;
     if (
-      /\/(?:category|tag|page|genre|year|release|keywords|cast|requests|wp-admin|wp-content|search|login|register)\b/i.test(href) ||
-      isStaticAsset(href)
+      /\/(?:category|tag|page|genre|year|release|keywords|cast|requests|wp-admin|wp-content|wp-json|login|register|feed)\b/i.test(href) ||
+      isStaticAsset(href) ||
+      href === baseOrigin ||
+      href === `${baseOrigin}/`
     ) {
       continue;
     }
 
-    const isTvHref = /\/(?:tvshows|tvseries|series|episodes|episode)\b/i.test(href);
-    const isMovieHref = /\/(?:movies|movie)\b/i.test(href);
-
-    if (mode === "tv" && !isTvHref && !/season|episode|s0\d|ep\d/i.test(m[0] + m[2])) {
-      continue;
-    }
-    if (mode === "movie" && isTvHref) {
-      continue;
-    }
-    if (!isTvHref && !isMovieHref && !/^https?:\/\/[^/]+\/[a-z0-9-]+\/?$/i.test(href)) {
-      continue;
-    }
-
     const innerHtml = m[2] || "";
-    const imgMatch = innerHtml.match(/<img\b[^>]*?(?:data-src|data-lazy-src|src)=["']([^"']+)["'][^>]*>/i);
+    const imgMatch = innerHtml.match(/<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/i);
     const img = imgMatch ? absUrl(imgMatch[1], baseOrigin) : null;
 
     const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{2,180})["']/i);
     const title = cleanTitle(titleAttrMatch?.[1] || stripTags(innerHtml) || "");
 
-    if (!title || title.length < 2 || !img) continue;
-    if (/^(?:home|movies|tv shows|languages|genres|years|collections|more)$/i.test(title)) continue;
+    if (!title || title.length < 2) continue;
+    if (/^(?:home|movies|tv shows|languages|genres|years|collections|more|search)$/i.test(title)) continue;
+
+    const isTvLike = /\/(?:tvshows|tvseries|series|episodes|episode|season)\b/i.test(href) || /\b(?:season|episode|s\d+\s*e\d+)\b/i.test(title);
+    if (mode === "tv" && !isTvLike && !/\/tv/i.test(href)) {
+      continue;
+    }
 
     seen.add(href);
 
@@ -168,13 +176,13 @@ function parseSearchResults(html = "", baseOrigin = DEFAULT_BASE, mode = "movie"
       rating: ratingMatch ? ratingMatch[1] : null,
       type: mode,
       url: href,
-      image: img
+      image: img || null
     });
 
     if (results.length >= 20) break;
   }
 
-  return results;
+  return { results, sampleHrefs };
 }
 
 function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
@@ -194,7 +202,7 @@ function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
   const runtimeMatch = fullText.match(/\b(\d{2,3})\s*min\b/i);
 
   const ssSet = new Set();
-  for (const m of html.matchAll(/<img\b[^>]*?(?:data-src|data-lazy-src|src)=["']([^"']+)["'][^>]*>/gi)) {
+  for (const m of html.matchAll(/<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(m[1], baseOrigin);
     if (!u || u === image) continue;
     if (/150x150|avatar|logo|icon|emoji|gravatar|svg/i.test(u)) continue;
@@ -237,7 +245,6 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
 
   const text = String(html || "").replace(/\\\//g, "/").replace(/&amp;/gi, "&");
 
-  // 1. Direct MP4 / video / source tags
   for (const m of text.matchAll(/<(?:source|video)\b[^>]*src=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(m[1], baseOrigin);
     if (u && isMp4OrStreamUrl(u)) {
@@ -252,7 +259,6 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
     allLinks.add(clean);
   }
 
-  // 2. Anchor download links with quality/size/server text
   const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of text.matchAll(anchorRegex)) {
     const abs = stripHash(absUrl(m[1], baseOrigin) || "");
@@ -280,7 +286,6 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
     });
   }
 
-  // 3. Sort MP4 / direct links first
   items.sort((a, b) => (b.isMp4 ? 1 : 0) - (a.isMp4 ? 1 : 0));
 
   const mp4List = [...mp4Links];
@@ -315,7 +320,7 @@ async function resolveMediaByQuery(q = "", explicitUrl = "", mode = "movie") {
   const sRes = await fetchHtml(searchUrl, baseOrigin, 1);
   if (!sRes.ok) return null;
 
-  const list = parseSearchResults(sRes.html, sRes.origin, mode);
+  const { results: list } = parseSearchResults(sRes.html, sRes.origin, mode);
   if (!list.length) return null;
 
   const qLower = query.toLowerCase();
@@ -338,10 +343,20 @@ async function handleSearch(q = "", urlParam = "", mode = "movie") {
 
   const page = await fetchHtml(target, baseOrigin, 1);
   if (!page.ok) {
-    return { ok: false, status: 502, data: { creator: CREATOR, ok: false, query: q, results: [] } };
+    return {
+      ok: false,
+      status: 502,
+      data: {
+        creator: CREATOR,
+        ok: false,
+        query: q,
+        results: [],
+        _debug: { target, status: page.status, finalUrl: page.finalUrl, htmlLen: page.html.length }
+      }
+    };
   }
 
-  const results = parseSearchResults(page.html, page.origin, mode);
+  const { results, sampleHrefs } = parseSearchResults(page.html, page.origin, mode);
   return {
     ok: true,
     status: 200,
@@ -351,7 +366,17 @@ async function handleSearch(q = "", urlParam = "", mode = "movie") {
       source: page.origin,
       type: mode,
       query: q,
-      results
+      results,
+      ...(results.length === 0 ? {
+        _debug: {
+          target,
+          status: page.status,
+          finalUrl: page.finalUrl,
+          htmlLen: page.html.length,
+          titleTag: (page.html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").trim(),
+          sampleHrefs
+        }
+      } : {})
     }
   };
 }
@@ -398,7 +423,6 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
   const info = parseMediaInfo(page.html, page.finalUrl || mediaUrl, page.origin);
   const dlData = extractDownloadItems(page.html, page.finalUrl || mediaUrl, page.origin);
 
-  // If no direct download items found on main page, check first episode or /links /download subpage
   if (!dlData.downloads.length) {
     const candidateSub =
       info.episodes?.[0]?.url ||
