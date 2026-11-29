@@ -49,10 +49,12 @@ function stripTags(html = "") {
 }
 
 function cleanTitle(str = "") {
-  return decodeHtml(str)
+  return stripTags(str)
+    .replace(/\b(?:li|a\s+href=[^\s]+|strong\s+class=[^\s]+|button-\d+|direct\s*&\s*telegram\s*download\s*links)\b/gi, " ")
     .replace(/\s*\|\s*CineSubz.*$/i, "")
     .replace(/\s*Sinhala Subtitles.*$/i, "")
     .replace(/\s*සිංහල උපසිරැසි.*$/i, "")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -75,14 +77,14 @@ function isStaticAsset(u = "") {
   return /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u);
 }
 
-function isJunkUrl(u = "", title = "") {
+function isSiteNoiseLink(u = "", label = "") {
   const lowUrl = String(u || "").toLowerCase();
-  const lowTitle = String(title || "").trim().toLowerCase();
-
+  const lowLabel = String(label || "").trim().toLowerCase();
   if (
     /\/(?:account|account-2|wp-login\.php|wp-admin|wp-content|wp-json|category|tag|page|genre|year|release|keywords|cast|requests|search|login|register|feed)\b/i.test(lowUrl) ||
     /\/(?:movies|tvshows)\/?$/i.test(lowUrl) ||
-    /all\s+movies|all\s+tv|collection|logout|settings|links/i.test(lowTitle)
+    /^https?:\/\/t\.me\/cinesubzmoviesofficial\/?$/i.test(lowUrl) ||
+    /^(?:links|settings|logout|telegram channel|all movies|all tv shows)$/i.test(lowLabel)
   ) {
     return true;
   }
@@ -91,10 +93,7 @@ function isJunkUrl(u = "", title = "") {
 
 function isMp4OrStreamUrl(u = "") {
   if (!u || typeof u !== "string") return false;
-  return (
-    /\.(?:mp4|mkv|webm|m3u8)(?:[?#]|$)/i.test(u) ||
-    /(?:googlevideo\.com|pixeldrain\.com\/api\/file|stream|video|mp4)/i.test(u)
-  );
+  return /\.(?:mp4|mkv|webm)(?:[?#]|$)/i.test(u);
 }
 
 function isDownloadCandidateUrl(u = "") {
@@ -102,7 +101,8 @@ function isDownloadCandidateUrl(u = "") {
   if (isStaticAsset(u)) return false;
   return (
     isMp4OrStreamUrl(u) ||
-    /(?:download|dl|links|get|file|drive\.google\.com|mega\.nz|mediafire\.com|t\.me|telegram\.me|1fichier|gofile|zippy)/i.test(u)
+    /\/zt-links\/[^/?#]+/i.test(u) ||
+    /(?:download|dl|links|get|file|drive\.google\.com|mega\.nz|mediafire\.com|pixeldrain\.com|1fichier|gofile|t\.me\/)/i.test(u)
   );
 }
 
@@ -179,7 +179,7 @@ function parseSearchResults(html = "", baseOrigin = DEFAULT_BASE, mode = "movie"
     const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{2,180})["']/i);
     const title = cleanTitle(titleAttrMatch?.[1] || stripTags(innerHtml) || "");
 
-    if (!title || title.length < 2 || isJunkUrl(href, title)) continue;
+    if (!title || title.length < 2 || isSiteNoiseLink(href, title)) continue;
 
     seen.add(href);
 
@@ -205,7 +205,8 @@ function parseSearchResults(html = "", baseOrigin = DEFAULT_BASE, mode = "movie"
 function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
   const h1Match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
   const ogTitleMatch = html.match(/<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-  const title = cleanTitle(h1Match?.[1] || ogTitleMatch?.[1] || "Media");
+  const rawTitle = ogTitleMatch?.[1] || h1Match?.[1] || "Media";
+  const title = cleanTitle(rawTitle);
 
   const ogImgMatch = html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
   const image = ogImgMatch ? absUrl(ogImgMatch[1], baseOrigin) : null;
@@ -219,7 +220,7 @@ function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
   const runtimeMatch = fullText.match(/\b(\d{2,3})\s*min\b/i);
 
   const ssSet = new Set();
-  for (const m of html.matchAll(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
+  for (const m of html.matchAll(/<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(m[1], baseOrigin);
     if (!u || u === image) continue;
     if (/150x150|avatar|logo|icon|emoji|gravatar|svg/i.test(u)) continue;
@@ -229,12 +230,19 @@ function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
     if (ssSet.size >= 8) break;
   }
 
+  const baseWords = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(w => w.length >= 3);
   const episodes = [];
   const seenEp = new Set();
-  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"']*(?:episode|season|ep-\d+|s\d+e\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+
+  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"']*\/episodes\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const epUrl = stripHash(absUrl(m[1], baseOrigin) || "");
-    const epTitle = stripTags(m[2] || "");
-    if (!epUrl || seenEp.has(epUrl) || !epTitle) continue;
+    const epTitle = cleanTitle(stripTags(m[2] || "")) || epUrl.split("/").filter(Boolean).pop() || "Episode";
+    if (!epUrl || seenEp.has(epUrl) || isSiteNoiseLink(epUrl, epTitle)) continue;
+
+    const epLow = `${epUrl} ${epTitle}`.toLowerCase();
+    const matchesShow = baseWords.length === 0 || baseWords.some(w => epLow.includes(w));
+    if (!matchesShow && episodes.length > 0) continue;
+
     seenEp.add(epUrl);
     episodes.push({
       title: epTitle.slice(0, 120),
@@ -270,34 +278,65 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
     }
   }
 
-  for (const m of text.matchAll(/https?:\/\/[^\s"'<>`\\)]+\.(?:mp4|mkv|webm|m3u8)(?:[^\s"'<>`\\)]*)?/gi)) {
+  for (const m of text.matchAll(/https?:\/\/[^\s"'<>`\\)]+\.(?:mp4|mkv|webm)(?:[^\s"'<>`\\)]*)?/gi)) {
     const clean = m[0].replace(/[,;]+$/, "");
-    mp4Links.add(clean);
-    allLinks.add(clean);
+    if (!isStaticAsset(clean)) {
+      mp4Links.add(clean);
+      allLinks.add(clean);
+    }
   }
 
-  const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  for (const m of text.matchAll(anchorRegex)) {
-    const abs = stripHash(absUrl(m[1], baseOrigin) || "");
-    if (!abs || seen.has(abs)) continue;
-    if (!isDownloadCandidateUrl(abs) && !/download/i.test(m[0] + m[2])) continue;
+  // Match table rows or links with quality/size/language
+  const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  for (const rm of text.matchAll(rowRegex)) {
+    const rowHtml = rm[1] || "";
+    const linkMatch = rowHtml.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const abs = stripHash(absUrl(linkMatch[1], baseOrigin) || "");
+    if (!abs || seen.has(abs) || isStaticAsset(abs)) continue;
 
-    const label = stripTags(m[2] || "") || abs;
-    if (/^(?:download|home|movies|tv shows|login|register|dmca|privacy|about|contact)$/i.test(label) && !isMp4OrStreamUrl(abs)) {
-      continue;
-    }
+    const rowText = stripTags(rowHtml);
+    const linkText = stripTags(linkMatch[2] || "");
+    if (isSiteNoiseLink(abs, rowText || linkText)) continue;
+    if (!isDownloadCandidateUrl(abs) && !/\b(?:480p|720p|1080p|2160p|4k|mp4|mkv|download)\b/i.test(rowText)) continue;
 
     seen.add(abs);
     allLinks.add(abs);
     if (isMp4OrStreamUrl(abs)) mp4Links.add(abs);
 
-    const qualityMatch = `${label} ${abs}`.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD|WEBDL|WEB-DL|BluRay|HDRip)\b/i);
-    const sizeMatch = `${label} ${abs}`.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
+    const qMatch = `${rowText} ${abs}`.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i);
+    const sMatch = `${rowText} ${abs}`.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
+    const cleanLabel = rowText.replace(/\s+/g, " ").trim() || linkText || "Download";
 
     items.push({
-      name: label.slice(0, 110),
-      quality: qualityMatch ? qualityMatch[1].toUpperCase() : null,
-      size: sizeMatch ? `${sizeMatch[1].replace(",", ".")} ${sizeMatch[2].toUpperCase()}` : null,
+      name: cleanLabel.slice(0, 120),
+      quality: qMatch ? qMatch[1].toUpperCase() : null,
+      size: sMatch ? `${sMatch[1].replace(",", ".")} ${sMatch[2].toUpperCase()}` : null,
+      isMp4: isMp4OrStreamUrl(abs),
+      url: abs
+    });
+  }
+
+  const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of text.matchAll(anchorRegex)) {
+    const abs = stripHash(absUrl(m[1], baseOrigin) || "");
+    if (!abs || seen.has(abs) || isStaticAsset(abs)) continue;
+
+    const label = stripTags(m[2] || "") || abs;
+    if (isSiteNoiseLink(abs, label)) continue;
+    if (!isDownloadCandidateUrl(abs) && !/download/i.test(m[0] + m[2])) continue;
+
+    seen.add(abs);
+    allLinks.add(abs);
+    if (isMp4OrStreamUrl(abs)) mp4Links.add(abs);
+
+    const qMatch = `${label} ${abs}`.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i);
+    const sMatch = `${label} ${abs}`.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
+
+    items.push({
+      name: label.slice(0, 120),
+      quality: qMatch ? qMatch[1].toUpperCase() : null,
+      size: sMatch ? `${sMatch[1].replace(",", ".")} ${sMatch[2].toUpperCase()}` : null,
       isMp4: isMp4OrStreamUrl(abs),
       url: abs
     });
@@ -420,20 +459,27 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
   const info = parseMediaInfo(page.html, page.finalUrl || mediaUrl, page.origin);
   const dlData = extractDownloadItems(page.html, page.finalUrl || mediaUrl, page.origin);
 
-  if (!dlData.downloads.length) {
-    const candidateSub =
-      info.episodes?.[0]?.url ||
-      [...page.html.matchAll(/href=["']([^"']*(?:download|links|watch)[^"']*)["']/gi)]
-        .map(m => stripHash(absUrl(m[1], page.origin) || ""))
-        .find(u => u && u !== mediaUrl && !isStaticAsset(u));
+  // For TV show / episode pages without direct download items, inspect first episode
+  if (!dlData.downloads.length && info.episodes?.length) {
+    const epPage = await fetchHtml(info.episodes[0].url, page.finalUrl || mediaUrl, 1);
+    if (epPage.ok) {
+      const epDl = extractDownloadItems(epPage.html, epPage.finalUrl || info.episodes[0].url, epPage.origin);
+      if (epDl.downloads.length || epDl.mp4Links.length) {
+        Object.assign(dlData, epDl);
+      }
+    }
+  }
 
-    if (candidateSub) {
-      const subPage = await fetchHtml(candidateSub, page.finalUrl || mediaUrl, 1);
-      if (subPage.ok) {
-        const subDl = extractDownloadItems(subPage.html, subPage.finalUrl || candidateSub, subPage.origin);
-        if (subDl.downloads.length || subDl.mp4Links.length) {
-          Object.assign(dlData, subDl);
-        }
+  // Also check if any /zt-links/ item contains a direct .mp4 link inside its page
+  const ztCandidate = dlData.downloads.find(d => /\/zt-links\//i.test(d.url));
+  if (!dlData.mp4Url && ztCandidate) {
+    const ztPage = await fetchHtml(ztCandidate.url, page.finalUrl || mediaUrl, 1);
+    if (ztPage.ok) {
+      const ztExtracted = extractDownloadItems(ztPage.html, ztPage.finalUrl || ztCandidate.url, ztPage.origin);
+      if (ztExtracted.mp4Url) {
+        dlData.mp4Url = ztExtracted.mp4Url;
+        dlData.mp4Links = [...new Set([...dlData.mp4Links, ...ztExtracted.mp4Links])];
+        dlData.allLinks = [...new Set([...dlData.allLinks, ...ztExtracted.mp4Links])];
       }
     }
   }
