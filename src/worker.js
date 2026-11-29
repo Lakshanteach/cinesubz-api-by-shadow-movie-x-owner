@@ -220,7 +220,7 @@ function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
   const runtimeMatch = fullText.match(/\b(\d{2,3})\s*min\b/i);
 
   const ssSet = new Set();
-  for (const m of html.matchAll(/<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
+  for (const m of html.matchAll(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(m[1], baseOrigin);
     if (!u || u === image) continue;
     if (/150x150|avatar|logo|icon|emoji|gravatar|svg/i.test(u)) continue;
@@ -286,7 +286,6 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
     }
   }
 
-  // Match table rows or links with quality/size/language
   const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
   for (const rm of text.matchAll(rowRegex)) {
     const rowHtml = rm[1] || "";
@@ -459,7 +458,6 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
   const info = parseMediaInfo(page.html, page.finalUrl || mediaUrl, page.origin);
   const dlData = extractDownloadItems(page.html, page.finalUrl || mediaUrl, page.origin);
 
-  // For TV show / episode pages without direct download items, inspect first episode
   if (!dlData.downloads.length && info.episodes?.length) {
     const epPage = await fetchHtml(info.episodes[0].url, page.finalUrl || mediaUrl, 1);
     if (epPage.ok) {
@@ -470,17 +468,24 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     }
   }
 
-  // Also check if any /zt-links/ item contains a direct .mp4 link inside its page
-  const ztCandidate = dlData.downloads.find(d => /\/zt-links\//i.test(d.url));
-  if (!dlData.mp4Url && ztCandidate) {
-    const ztPage = await fetchHtml(ztCandidate.url, page.finalUrl || mediaUrl, 1);
-    if (ztPage.ok) {
-      const ztExtracted = extractDownloadItems(ztPage.html, ztPage.finalUrl || ztCandidate.url, ztPage.origin);
-      if (ztExtracted.mp4Url) {
-        dlData.mp4Url = ztExtracted.mp4Url;
-        dlData.mp4Links = [...new Set([...dlData.mp4Links, ...ztExtracted.mp4Links])];
-        dlData.allLinks = [...new Set([...dlData.allLinks, ...ztExtracted.mp4Links])];
+  const ztCandidates = dlData.downloads.filter(d => /\/zt-links\//i.test(d.url)).slice(0, 3);
+  const ztResolvedLinks = [];
+
+  for (const ztItem of ztCandidates) {
+    const ztPage = await fetchHtml(ztItem.url, page.finalUrl || mediaUrl, 1);
+    if (!ztPage.ok) continue;
+
+    const ztExtracted = extractDownloadItems(ztPage.html, ztPage.finalUrl || ztItem.url, ztPage.origin);
+    for (const u of ztExtracted.allLinks || []) {
+      if (!u.includes("/zt-links/") && !ztResolvedLinks.includes(u)) {
+        ztResolvedLinks.push(u);
       }
+    }
+    if (ztExtracted.mp4Url && !dlData.mp4Url) {
+      dlData.mp4Url = ztExtracted.mp4Url;
+    }
+    if (ztExtracted.mp4Links?.length) {
+      dlData.mp4Links = [...new Set([...dlData.mp4Links, ...ztExtracted.mp4Links])];
     }
   }
 
@@ -499,6 +504,7 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
       imdb: info.imdb,
       image: info.image,
       episodes: info.episodes,
+      ztResolvedLinks,
       ...dlData
     }
   };
