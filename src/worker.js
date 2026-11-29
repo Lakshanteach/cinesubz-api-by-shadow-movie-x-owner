@@ -75,9 +75,26 @@ function isStaticAsset(u = "") {
   return /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u);
 }
 
+function isJunkUrl(u = "", title = "") {
+  const lowUrl = String(u || "").toLowerCase();
+  const lowTitle = String(title || "").trim().toLowerCase();
+
+  if (
+    /\/(?:account|account-2|wp-login\.php|wp-admin|wp-content|wp-json|category|tag|page|genre|year|release|keywords|cast|requests|search|login|register|feed)\b/i.test(lowUrl) ||
+    /\/(?:movies|tvshows)\/?$/i.test(lowUrl) ||
+    /all\s+movies|all\s+tv|collection|logout|settings|links/i.test(lowTitle)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isMp4OrStreamUrl(u = "") {
   if (!u || typeof u !== "string") return false;
-  return /\.(?:mp4|mkv|webm|m3u8)(?:[?#]|$)/i.test(u) || /(?:googlevideo\.com|pixeldrain\.com\/api\/file|stream|video|mp4)/i.test(u);
+  return (
+    /\.(?:mp4|mkv|webm|m3u8)(?:[?#]|$)/i.test(u) ||
+    /(?:googlevideo\.com|pixeldrain\.com\/api\/file|stream|video|mp4)/i.test(u)
+  );
 }
 
 function isDownloadCandidateUrl(u = "") {
@@ -102,71 +119,71 @@ async function fetchHtml(url, referer = DEFAULT_BASE, retry = 1) {
           "Referer": referer
         }
       });
-      const text = await res.text();
-      if (res.ok && text && text.length > 50) {
-        return {
-          ok: true,
-          status: res.status,
-          html: text,
-          finalUrl: res.url || url,
-          origin: new URL(res.url || url).origin
-        };
-      }
-      if (attempt === retry) {
-        return {
-          ok: false,
-          status: res.status,
-          html: text || "",
-          finalUrl: res.url || url,
-          origin: new URL(res.url || url).origin
-        };
+      if (res.ok) {
+        const text = await res.text();
+        if (text && text.length > 50) {
+          return {
+            ok: true,
+            html: text,
+            finalUrl: res.url || url,
+            origin: new URL(res.url || url).origin
+          };
+        }
       }
     } catch (_) {}
   }
-  return { ok: false, status: 0, html: "", finalUrl: url, origin: DEFAULT_BASE };
+  return { ok: false, html: "", finalUrl: url, origin: DEFAULT_BASE };
+}
+
+function findCardImageNear(html = "", index = 0, href = "", baseOrigin = DEFAULT_BASE) {
+  const slug = href.split("/").filter(Boolean).pop() || "";
+  const cleanSlug = slug.replace(/-sinhala-subtitles.*$/i, "").replace(/-\d{4}.*$/i, "");
+
+  if (cleanSlug && cleanSlug.length >= 3) {
+    const slugRe = new RegExp(`<img\\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']*${cleanSlug.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&")}[^"']*)["'][^>]*>`, "i");
+    const sm = html.match(slugRe);
+    if (sm?.[1]) {
+      const u = absUrl(sm[1], baseOrigin);
+      if (u && !isStaticAsset(u)) return u;
+    }
+  }
+
+  const start = Math.max(0, index - 700);
+  const end = Math.min(html.length, index + 700);
+  const windowHtml = html.slice(start, end);
+  const im = windowHtml.match(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/i);
+  if (im?.[1]) {
+    const u = absUrl(im[1], baseOrigin);
+    if (u && !/avatar|logo|icon|emoji|gravatar|svg/i.test(u)) return u;
+  }
+
+  return null;
 }
 
 function parseSearchResults(html = "", baseOrigin = DEFAULT_BASE, mode = "movie") {
   const results = [];
-  const sampleHrefs = [];
   const seen = new Set();
 
   const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
     const href = stripHash(absUrl(m[1], baseOrigin) || "");
-    if (!href) continue;
+    if (!href || seen.has(href) || isStaticAsset(href)) continue;
 
-    if (sampleHrefs.length < 25 && !sampleHrefs.includes(href)) {
-      sampleHrefs.push(href);
-    }
+    const isTvPath = /\/(?:tvshows|tvseries|series|episodes|episode)\/[^/?#]+/i.test(href);
+    const isMoviePath = /\/(?:movies|movie)\/[^/?#]+/i.test(href);
 
-    if (seen.has(href)) continue;
-    if (
-      /\/(?:category|tag|page|genre|year|release|keywords|cast|requests|wp-admin|wp-content|wp-json|login|register|feed)\b/i.test(href) ||
-      isStaticAsset(href) ||
-      href === baseOrigin ||
-      href === `${baseOrigin}/`
-    ) {
-      continue;
-    }
+    if (mode === "tv" && !isTvPath) continue;
+    if (mode === "movie" && (isTvPath || !isMoviePath)) continue;
 
     const innerHtml = m[2] || "";
-    const imgMatch = innerHtml.match(/<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/i);
-    const img = imgMatch ? absUrl(imgMatch[1], baseOrigin) : null;
-
     const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{2,180})["']/i);
     const title = cleanTitle(titleAttrMatch?.[1] || stripTags(innerHtml) || "");
 
-    if (!title || title.length < 2) continue;
-    if (/^(?:home|movies|tv shows|languages|genres|years|collections|more|search)$/i.test(title)) continue;
-
-    const isTvLike = /\/(?:tvshows|tvseries|series|episodes|episode|season)\b/i.test(href) || /\b(?:season|episode|s\d+\s*e\d+)\b/i.test(title);
-    if (mode === "tv" && !isTvLike && !/\/tv/i.test(href)) {
-      continue;
-    }
+    if (!title || title.length < 2 || isJunkUrl(href, title)) continue;
 
     seen.add(href);
 
+    const img = findCardImageNear(html, m.index || 0, href, baseOrigin);
     const yearMatch = title.match(/\b(19\d{2}|20\d{2})\b/);
     const ratingMatch = m[0].match(/(\d\.\d)\s*(?:\/10|★)?/);
 
@@ -176,13 +193,13 @@ function parseSearchResults(html = "", baseOrigin = DEFAULT_BASE, mode = "movie"
       rating: ratingMatch ? ratingMatch[1] : null,
       type: mode,
       url: href,
-      image: img || null
+      image: img
     });
 
     if (results.length >= 20) break;
   }
 
-  return { results, sampleHrefs };
+  return results;
 }
 
 function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
@@ -202,7 +219,7 @@ function parseMediaInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE) {
   const runtimeMatch = fullText.match(/\b(\d{2,3})\s*min\b/i);
 
   const ssSet = new Set();
-  for (const m of html.matchAll(/<img\b[^>]*?(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
+  for (const m of html.matchAll(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(m[1], baseOrigin);
     if (!u || u === image) continue;
     if (/150x150|avatar|logo|icon|emoji|gravatar|svg/i.test(u)) continue;
@@ -320,7 +337,7 @@ async function resolveMediaByQuery(q = "", explicitUrl = "", mode = "movie") {
   const sRes = await fetchHtml(searchUrl, baseOrigin, 1);
   if (!sRes.ok) return null;
 
-  const { results: list } = parseSearchResults(sRes.html, sRes.origin, mode);
+  const list = parseSearchResults(sRes.html, sRes.origin, mode);
   if (!list.length) return null;
 
   const qLower = query.toLowerCase();
@@ -343,20 +360,10 @@ async function handleSearch(q = "", urlParam = "", mode = "movie") {
 
   const page = await fetchHtml(target, baseOrigin, 1);
   if (!page.ok) {
-    return {
-      ok: false,
-      status: 502,
-      data: {
-        creator: CREATOR,
-        ok: false,
-        query: q,
-        results: [],
-        _debug: { target, status: page.status, finalUrl: page.finalUrl, htmlLen: page.html.length }
-      }
-    };
+    return { ok: false, status: 502, data: { creator: CREATOR, ok: false, query: q, results: [] } };
   }
 
-  const { results, sampleHrefs } = parseSearchResults(page.html, page.origin, mode);
+  const results = parseSearchResults(page.html, page.origin, mode);
   return {
     ok: true,
     status: 200,
@@ -366,17 +373,7 @@ async function handleSearch(q = "", urlParam = "", mode = "movie") {
       source: page.origin,
       type: mode,
       query: q,
-      results,
-      ...(results.length === 0 ? {
-        _debug: {
-          target,
-          status: page.status,
-          finalUrl: page.finalUrl,
-          htmlLen: page.html.length,
-          titleTag: (page.html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").trim(),
-          sampleHrefs
-        }
-      } : {})
+      results
     }
   };
 }
