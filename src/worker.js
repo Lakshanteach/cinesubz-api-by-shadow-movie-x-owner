@@ -458,7 +458,7 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
   const info = parseMediaInfo(page.html, page.finalUrl || mediaUrl, page.origin);
   const dlData = extractDownloadItems(page.html, page.finalUrl || mediaUrl, page.origin);
 
-  if (!dlData.downloads.length && info.episodes?.length) {
+  if (!dlData.downloads.length && info.episodes?.length && !/\/episodes\//i.test(mediaUrl)) {
     const epPage = await fetchHtml(info.episodes[0].url, page.finalUrl || mediaUrl, 1);
     if (epPage.ok) {
       const epDl = extractDownloadItems(epPage.html, epPage.finalUrl || info.episodes[0].url, epPage.origin);
@@ -468,7 +468,7 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     }
   }
 
-  const ztCandidates = dlData.downloads.filter(d => /\/zt-links\//i.test(d.url)).slice(0, 3);
+  const ztCandidates = dlData.downloads.filter(d => /\/zt-links\//i.test(d.url)).slice(0, 4);
   const ztResolvedLinks = [];
 
   for (const ztItem of ztCandidates) {
@@ -476,6 +476,17 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     if (!ztPage.ok) continue;
 
     const ztExtracted = extractDownloadItems(ztPage.html, ztPage.finalUrl || ztItem.url, ztPage.origin);
+    const qKey = (ztItem.quality || "").toLowerCase();
+    const matchedMp4 =
+      (qKey && ztExtracted.mp4Links.find(u => u.toLowerCase().includes(qKey))) ||
+      ztExtracted.mp4Url ||
+      null;
+
+    if (matchedMp4) {
+      ztItem.mp4Url = matchedMp4;
+      ztItem.isMp4 = true;
+    }
+
     for (const u of ztExtracted.allLinks || []) {
       if (!u.includes("/zt-links/") && !ztResolvedLinks.includes(u)) {
         ztResolvedLinks.push(u);
