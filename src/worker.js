@@ -67,7 +67,9 @@ function absUrl(href = "", base = DEFAULT_BASE) {
   const s = String(href).trim();
   if (!s || s.startsWith("#") || s.startsWith("javascript:") || s.startsWith("mailto:")) return null;
   try {
-    return new URL(s, base).toString();
+    const parsed = new URL(s, base);
+    if (!/^https?:$/i.test(parsed.protocol)) return null;
+    return parsed.toString();
   } catch (_) {
     return null;
   }
@@ -77,13 +79,18 @@ function isStaticAsset(u = "") {
   return /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u);
 }
 
+function isTelegramLink(u = "", label = "") {
+  const s = `${String(u || "")} ${String(label || "")}`.toLowerCase();
+  return /(?:^|[\s/:.@])(?:t\.me|telegram\.me|telegram\.dog|telegram)(?:$|[\s/?#])/i.test(s);
+}
+
 function isSiteNoiseLink(u = "", label = "") {
   const lowUrl = String(u || "").toLowerCase();
   const lowLabel = String(label || "").trim().toLowerCase();
   if (
+    isTelegramLink(u, label) ||
     /\/(?:account|account-2|wp-login\.php|wp-admin|wp-content|wp-json|category|tag|page|genre|year|release|keywords|cast|requests|search|login|register|feed)\b/i.test(lowUrl) ||
     /\/(?:movies|tvshows)\/?$/i.test(lowUrl) ||
-    /^https?:\/\/t\.me\/cinesubzmoviesofficial\/?$/i.test(lowUrl) ||
     /^(?:links|settings|logout|telegram channel|all movies|all tv shows)$/i.test(lowLabel)
   ) {
     return true;
@@ -96,13 +103,14 @@ function isMp4OrStreamUrl(u = "") {
   return /\.(?:mp4|mkv|webm)(?:[?#]|$)/i.test(u);
 }
 
-function isDownloadCandidateUrl(u = "") {
+function isMirrorOrDownloadUrl(u = "", label = "") {
   if (!u || typeof u !== "string") return false;
-  if (isStaticAsset(u)) return false;
+  if (isStaticAsset(u) || isTelegramLink(u, label)) return false;
   return (
     isMp4OrStreamUrl(u) ||
     /\/zt-links\/[^/?#]+/i.test(u) ||
-    /(?:download|dl|links|get|file|drive\.google\.com|mega\.nz|mediafire\.com|pixeldrain\.com|1fichier|gofile|t\.me\/)/i.test(u)
+    /\b(?:2160p|4k|1080p|fhd|720p|hd|480p|sd)\b/i.test(`${u} ${label}`) ||
+    /(?:download|dl|mirror|mirrored|drive\.google\.com|mega\.nz|mediafire\.com|pixeldrain\.com|gofile|1fichier|zippy|terabox|buzzheavier|streamtape|dood|voe|upstream|file|get)/i.test(`${u} ${label}`)
   );
 }
 
@@ -133,6 +141,36 @@ async function fetchHtml(url, referer = DEFAULT_BASE, retry = 1) {
     } catch (_) {}
   }
   return { ok: false, html: "", finalUrl: url, origin: DEFAULT_BASE };
+}
+
+async function verifyWorkingUrl(url, referer = DEFAULT_BASE) {
+  if (!url || !/^https?:\/\//i.test(url) || isTelegramLink(url) || isStaticAsset(url)) return false;
+  try {
+    let res = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      headers: {
+        "User-Agent": pickUA(url.length),
+        "Referer": referer
+      }
+    });
+    if (res.status === 405 || res.status === 403 || res.status === 501) {
+      res = await fetch(url, {
+        method: "GET",
+        redirect: "follow",
+        headers: {
+          "User-Agent": pickUA(url.length + 1),
+          "Range": "bytes=0-1024",
+          "Referer": referer
+        }
+      });
+    }
+    const finalLow = String(res.url || url).toLowerCase();
+    if (isTelegramLink(finalLow)) return false;
+    return res.status >= 200 && res.status < 400;
+  } catch (_) {
+    return false;
+  }
 }
 
 function findCardImageNear(html = "", index = 0, href = "", baseOrigin = DEFAULT_BASE) {
@@ -272,7 +310,7 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
 
   for (const m of text.matchAll(/<(?:source|video)\b[^>]*src=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(m[1], baseOrigin);
-    if (u && isMp4OrStreamUrl(u)) {
+    if (u && isMp4OrStreamUrl(u) && !isTelegramLink(u)) {
       mp4Links.add(u);
       allLinks.add(u);
     }
@@ -280,7 +318,7 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
 
   for (const m of text.matchAll(/https?:\/\/[^\s"'<>`\\)]+\.(?:mp4|mkv|webm)(?:[^\s"'<>`\\)]*)?/gi)) {
     const clean = m[0].replace(/[,;]+$/, "");
-    if (!isStaticAsset(clean)) {
+    if (!isStaticAsset(clean) && !isTelegramLink(clean)) {
       mp4Links.add(clean);
       allLinks.add(clean);
     }
@@ -296,19 +334,20 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
 
     const rowText = stripTags(rowHtml);
     const linkText = stripTags(linkMatch[2] || "");
-    if (isSiteNoiseLink(abs, rowText || linkText)) continue;
-    if (!isDownloadCandidateUrl(abs) && !/\b(?:480p|720p|1080p|2160p|4k|mp4|mkv|download)\b/i.test(rowText)) continue;
+    const combinedLabel = `${rowText} ${linkText}`.trim();
+
+    if (isSiteNoiseLink(abs, combinedLabel)) continue;
+    if (!isMirrorOrDownloadUrl(abs, combinedLabel)) continue;
 
     seen.add(abs);
     allLinks.add(abs);
     if (isMp4OrStreamUrl(abs)) mp4Links.add(abs);
 
-    const qMatch = `${rowText} ${abs}`.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i);
-    const sMatch = `${rowText} ${abs}`.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
-    const cleanLabel = rowText.replace(/\s+/g, " ").trim() || linkText || "Download";
+    const qMatch = combinedLabel.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i) || abs.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i);
+    const sMatch = combinedLabel.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
 
     items.push({
-      name: cleanLabel.slice(0, 120),
+      name: (rowText.replace(/\s+/g, " ").trim() || linkText || "Download").slice(0, 120),
       quality: qMatch ? qMatch[1].toUpperCase() : null,
       size: sMatch ? `${sMatch[1].replace(",", ".")} ${sMatch[2].toUpperCase()}` : null,
       isMp4: isMp4OrStreamUrl(abs),
@@ -322,15 +361,14 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
     if (!abs || seen.has(abs) || isStaticAsset(abs)) continue;
 
     const label = stripTags(m[2] || "") || abs;
-    if (isSiteNoiseLink(abs, label)) continue;
-    if (!isDownloadCandidateUrl(abs) && !/download/i.test(m[0] + m[2])) continue;
+    if (isSiteNoiseLink(abs, label) || !isMirrorOrDownloadUrl(abs, label)) continue;
 
     seen.add(abs);
     allLinks.add(abs);
     if (isMp4OrStreamUrl(abs)) mp4Links.add(abs);
 
-    const qMatch = `${label} ${abs}`.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i);
-    const sMatch = `${label} ${abs}`.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
+    const qMatch = label.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i) || abs.match(/\b(2160p|4K|1080p|FHD|720p|HD|480p|SD)\b/i);
+    const sMatch = label.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
 
     items.push({
       name: label.slice(0, 120),
@@ -343,8 +381,8 @@ function extractDownloadItems(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE
 
   items.sort((a, b) => (b.isMp4 ? 1 : 0) - (a.isMp4 ? 1 : 0));
 
-  const mp4List = [...mp4Links];
-  const allList = [...allLinks];
+  const mp4List = [...mp4Links].filter(u => !isTelegramLink(u));
+  const allList = [...allLinks].filter(u => !isTelegramLink(u));
   const primaryMp4 = mp4List[0] || null;
   const primaryUrl = primaryMp4 || items[0]?.url || allList[0] || null;
 
@@ -488,17 +526,48 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     }
 
     for (const u of ztExtracted.allLinks || []) {
-      if (!u.includes("/zt-links/") && !ztResolvedLinks.includes(u)) {
+      if (!u.includes("/zt-links/") && !isTelegramLink(u) && !ztResolvedLinks.includes(u)) {
         ztResolvedLinks.push(u);
       }
     }
-    if (ztExtracted.mp4Url && !dlData.mp4Url) {
+    if (ztExtracted.mp4Url && !dlData.mp4Url && !isTelegramLink(ztExtracted.mp4Url)) {
       dlData.mp4Url = ztExtracted.mp4Url;
     }
     if (ztExtracted.mp4Links?.length) {
-      dlData.mp4Links = [...new Set([...dlData.mp4Links, ...ztExtracted.mp4Links])];
+      dlData.mp4Links = [...new Set([...dlData.mp4Links, ...ztExtracted.mp4Links])].filter(u => !isTelegramLink(u));
     }
   }
+
+  // Keep only 100% reachable/working links
+  const workingMp4Links = [];
+  for (const u of dlData.mp4Links.slice(0, 6)) {
+    if (await verifyWorkingUrl(u, page.finalUrl || mediaUrl)) {
+      workingMp4Links.push(u);
+    }
+  }
+
+  const verifiedDownloads = [];
+  for (const d of dlData.downloads.slice(0, 8)) {
+    const checkUrl = d.mp4Url || d.url;
+    const okLink = await verifyWorkingUrl(checkUrl, page.finalUrl || mediaUrl);
+    if (okLink || /\/zt-links\//i.test(d.url)) {
+      if (d.mp4Url && !(await verifyWorkingUrl(d.mp4Url, page.finalUrl || mediaUrl))) {
+        delete d.mp4Url;
+        d.isMp4 = false;
+      }
+      verifiedDownloads.push(d);
+    }
+  }
+
+  const workingResolved = [];
+  for (const u of ztResolvedLinks.slice(0, 8)) {
+    if (await verifyWorkingUrl(u, page.finalUrl || mediaUrl)) {
+      workingResolved.push(u);
+    }
+  }
+
+  const finalMp4Url = workingMp4Links[0] || verifiedDownloads.find(d => d.mp4Url)?.mp4Url || null;
+  const finalPrimaryUrl = finalMp4Url || verifiedDownloads[0]?.url || workingResolved[0] || null;
 
   return {
     ok: true,
@@ -515,8 +584,15 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
       imdb: info.imdb,
       image: info.image,
       episodes: info.episodes,
-      ztResolvedLinks,
-      ...dlData
+      ztResolvedLinks: workingResolved,
+      mp4Url: finalMp4Url,
+      directUrl: finalPrimaryUrl,
+      dl: finalPrimaryUrl,
+      downloadUrl: finalPrimaryUrl,
+      mp4Links: workingMp4Links,
+      allLinks: [...new Set([...workingMp4Links, ...workingResolved, ...verifiedDownloads.map(x => x.url)])],
+      downloads: verifiedDownloads,
+      variants: verifiedDownloads
     }
   };
 }
