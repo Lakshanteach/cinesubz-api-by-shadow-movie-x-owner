@@ -79,16 +79,16 @@ function isStaticAsset(u = "") {
   return /\.(?:css|js|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map)(?:[?#]|$)/i.test(u);
 }
 
-function isTelegramLink(u = "", label = "") {
-  const s = `${String(u || "")} ${String(label || "")}`.toLowerCase();
-  return /(?:^|[\s/:.@])(?:t\.me|telegram\.me|telegram\.dog|telegram)(?:$|[\s/?#])/i.test(s);
+function isTelegramLink(u = "") {
+  const s = String(u || "").toLowerCase();
+  return /(?:^|\/\/|\.)(?:t\.me|telegram\.me|telegram\.dog)(?:\/|$|\?|#)/i.test(s);
 }
 
 function isSiteNoiseLink(u = "", label = "") {
   const lowUrl = String(u || "").toLowerCase();
   const lowLabel = String(label || "").trim().toLowerCase();
   if (
-    isTelegramLink(u, label) ||
+    isTelegramLink(u) ||
     /\/(?:account|account-2|wp-login\.php|wp-admin|wp-content|wp-json|category|tag|page|genre|year|release|keywords|cast|requests|search|login|register|feed)\b/i.test(lowUrl) ||
     /\/(?:movies|tvshows)\/?$/i.test(lowUrl) ||
     /^(?:links|settings|logout|telegram channel|all movies|all tv shows)$/i.test(lowLabel)
@@ -105,7 +105,7 @@ function isMp4OrStreamUrl(u = "") {
 
 function isMirrorOrDownloadUrl(u = "", label = "") {
   if (!u || typeof u !== "string") return false;
-  if (isStaticAsset(u) || isTelegramLink(u, label)) return false;
+  if (isStaticAsset(u) || isTelegramLink(u)) return false;
   return (
     isMp4OrStreamUrl(u) ||
     /\/zt-links\/[^/?#]+/i.test(u) ||
@@ -508,7 +508,7 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     }
   }
 
-  const cleanDownloads = dlData.downloads.filter(d => !isTelegramLink(d.url, d.name));
+  const cleanDownloads = dlData.downloads.filter(d => !isTelegramLink(d.url));
   const cleanMp4Links = dlData.mp4Links.filter(u => !isTelegramLink(u));
   const cleanResolved = ztResolvedLinks.filter(u => !isTelegramLink(u));
 
