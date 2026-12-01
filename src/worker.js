@@ -143,36 +143,6 @@ async function fetchHtml(url, referer = DEFAULT_BASE, retry = 1) {
   return { ok: false, html: "", finalUrl: url, origin: DEFAULT_BASE };
 }
 
-async function verifyWorkingUrl(url, referer = DEFAULT_BASE) {
-  if (!url || !/^https?:\/\//i.test(url) || isTelegramLink(url) || isStaticAsset(url)) return false;
-  try {
-    let res = await fetch(url, {
-      method: "HEAD",
-      redirect: "follow",
-      headers: {
-        "User-Agent": pickUA(url.length),
-        "Referer": referer
-      }
-    });
-    if (res.status === 405 || res.status === 403 || res.status === 501) {
-      res = await fetch(url, {
-        method: "GET",
-        redirect: "follow",
-        headers: {
-          "User-Agent": pickUA(url.length + 1),
-          "Range": "bytes=0-1024",
-          "Referer": referer
-        }
-      });
-    }
-    const finalLow = String(res.url || url).toLowerCase();
-    if (isTelegramLink(finalLow)) return false;
-    return res.status >= 200 && res.status < 400;
-  } catch (_) {
-    return false;
-  }
-}
-
 function findCardImageNear(html = "", index = 0, href = "", baseOrigin = DEFAULT_BASE) {
   const slug = href.split("/").filter(Boolean).pop() || "";
   const cleanSlug = slug.replace(/-sinhala-subtitles.*$/i, "").replace(/-\d{4}.*$/i, "");
@@ -516,8 +486,8 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     const ztExtracted = extractDownloadItems(ztPage.html, ztPage.finalUrl || ztItem.url, ztPage.origin);
     const qKey = (ztItem.quality || "").toLowerCase();
     const matchedMp4 =
-      (qKey && ztExtracted.mp4Links.find(u => u.toLowerCase().includes(qKey))) ||
-      ztExtracted.mp4Url ||
+      (qKey && ztExtracted.mp4Links.find(u => !isTelegramLink(u) && u.toLowerCase().includes(qKey))) ||
+      (ztExtracted.mp4Url && !isTelegramLink(ztExtracted.mp4Url) ? ztExtracted.mp4Url : null) ||
       null;
 
     if (matchedMp4) {
@@ -538,36 +508,12 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
     }
   }
 
-  // Keep only 100% reachable/working links
-  const workingMp4Links = [];
-  for (const u of dlData.mp4Links.slice(0, 6)) {
-    if (await verifyWorkingUrl(u, page.finalUrl || mediaUrl)) {
-      workingMp4Links.push(u);
-    }
-  }
+  const cleanDownloads = dlData.downloads.filter(d => !isTelegramLink(d.url, d.name));
+  const cleanMp4Links = dlData.mp4Links.filter(u => !isTelegramLink(u));
+  const cleanResolved = ztResolvedLinks.filter(u => !isTelegramLink(u));
 
-  const verifiedDownloads = [];
-  for (const d of dlData.downloads.slice(0, 8)) {
-    const checkUrl = d.mp4Url || d.url;
-    const okLink = await verifyWorkingUrl(checkUrl, page.finalUrl || mediaUrl);
-    if (okLink || /\/zt-links\//i.test(d.url)) {
-      if (d.mp4Url && !(await verifyWorkingUrl(d.mp4Url, page.finalUrl || mediaUrl))) {
-        delete d.mp4Url;
-        d.isMp4 = false;
-      }
-      verifiedDownloads.push(d);
-    }
-  }
-
-  const workingResolved = [];
-  for (const u of ztResolvedLinks.slice(0, 8)) {
-    if (await verifyWorkingUrl(u, page.finalUrl || mediaUrl)) {
-      workingResolved.push(u);
-    }
-  }
-
-  const finalMp4Url = workingMp4Links[0] || verifiedDownloads.find(d => d.mp4Url)?.mp4Url || null;
-  const finalPrimaryUrl = finalMp4Url || verifiedDownloads[0]?.url || workingResolved[0] || null;
+  const primaryMp4 = cleanMp4Links[0] || cleanDownloads.find(d => d.mp4Url)?.mp4Url || null;
+  const primaryUrl = primaryMp4 || cleanDownloads[0]?.url || cleanResolved[0] || null;
 
   return {
     ok: true,
@@ -584,15 +530,15 @@ async function handleDownload(q = "", urlParam = "", mode = "movie") {
       imdb: info.imdb,
       image: info.image,
       episodes: info.episodes,
-      ztResolvedLinks: workingResolved,
-      mp4Url: finalMp4Url,
-      directUrl: finalPrimaryUrl,
-      dl: finalPrimaryUrl,
-      downloadUrl: finalPrimaryUrl,
-      mp4Links: workingMp4Links,
-      allLinks: [...new Set([...workingMp4Links, ...workingResolved, ...verifiedDownloads.map(x => x.url)])],
-      downloads: verifiedDownloads,
-      variants: verifiedDownloads
+      ztResolvedLinks: cleanResolved,
+      mp4Url: primaryMp4,
+      directUrl: primaryUrl,
+      dl: primaryUrl,
+      downloadUrl: primaryUrl,
+      mp4Links: cleanMp4Links,
+      allLinks: [...new Set([...cleanMp4Links, ...cleanResolved, ...cleanDownloads.map(x => x.url)])],
+      downloads: cleanDownloads,
+      variants: cleanDownloads
     }
   };
 }
